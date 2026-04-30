@@ -2,6 +2,69 @@
 
 \subsection{实现成果总结}
 
+本项目实现了一套完整的同态加密隐私数据保护系统，涵盖从底层密码原语到上层机器学习应用的完整栈，
+主要成果如下：
+
+\begin{enumerate}
+    \item \textbf{Paillier PHE 从零实现}：基于 Miller-Rabin 素性检验和 gmpy2 高精度运算库，
+    实现了 2048-bit 安全级别的 Paillier 加法同态加密，采用 $g=n+1$ 简化方案以提升加密效率。
+    支持同态加法和标量乘法，通过 5 项单元测试（加解密正确性、同态加法、标量乘法、链式求和、随机化密文）验证正确性。
+
+    \item \textbf{CKKS FHE 封装}：基于 TenSEAL 实现了 128-bit 安全级别的 CKKS 近似全同态加密，
+    参数选取遵循 HomomorphicEncryption.org 标准（$N=8192$，系数模链 $[60,40,40,60]$，$\Delta=2^{40}$），
+    支持向量加法、逐元素乘法和 dot product，近似误差控制在 $10^{-3}$ 量级，通过 5 项精度测试。
+
+    \item \textbf{隐私保护 ML 推理（PPML）}：在 Wisconsin 乳腺癌数据集（569 个样本，30 维特征）上，
+    实现了基于 CKKS 的加密推理系统，将 Logistic Regression 的决策函数分解为同态 dot product
+    加明文 bias 求和的两阶段计算。加密推理准确率（97.4\%）与明文推理完全一致，
+    每次推理平均延迟 18.3 ms，精度损失为 0.0\%。
+
+    \item \textbf{系统性性能评估}：对 Paillier（512/1024/2048-bit）和 CKKS（向量长度 64/256/1024）
+    进行系统性 benchmark，量化分析了密钥生成、加解密、同态运算各阶段的时延与密文大小，
+    为两种方案的适用场景提供了实证依据。
+\end{enumerate}
+
 \subsection{局限性分析}
 
+当前实现存在以下几点局限，有待后续工作改进：
+
+\begin{enumerate}
+    \item \textbf{CKKS 乘法深度限制}：当前参数（\texttt{coeff\_mod\_bit\_sizes=[60,40,40,60]}）
+    仅支持最多 2 次密文乘法（multiplicative depth $= 2$）。
+    对于多层神经网络推理，每经过一个含激活函数的线性层就消耗一次乘法深度，
+    2 层即耗尽，需增大 $N$（如升至 16384）或引入 bootstrapping 才能支持更深的网络。
+
+    \item \textbf{计算开销与实时性约束}：CKKS 加密推理约为明文推理的 183 倍延迟（18.3 ms vs
+    $< 0.1$ ms）。尽管在离线推理场景中可接受，但在需要亚毫秒级响应的在线服务（如实时风控、
+    医疗诊断辅助）中仍存在较大性能压力，硬件加速或批处理优化是必要前提。
+
+    \item \textbf{Paillier 仅支持加法同态}：Paillier 体系只提供加法同态性，
+    无法直接支持密文乘法，因此不适用于需要权重与输入做内积的神经网络推理场景。
+    本项目 PPML 部分选用 CKKS 而非 Paillier，正是出于这一考量。
+
+    \item \textbf{单方信任假设}：当前实现假设服务端可信（明文权重存于服务端），
+    若服务端不可信，需引入多方安全计算（MPC）框架，额外的通信开销和协议复杂度较高。
+\end{enumerate}
+
 \subsection{未来工作展望}
+
+基于上述局限性，可沿以下四个方向深入拓展：
+
+\begin{enumerate}
+    \item \textbf{深度神经网络同态推理}：扩展至多层全连接网络或 CNN，
+    关键挑战是用多项式函数逼近非线性激活层（如 $\mathrm{ReLU} \approx x^2/4 + x/2 + 0.5$
+    或基于 Chebyshev 展开的高阶近似）。同时需配合更大的 $N$（$16384$ 或 $32768$）
+    以提供足够的乘法深度。
+
+    \item \textbf{Bootstrapping 支持}：引入 CKKS bootstrapping，在乘法深度耗尽时刷新密文的
+    模量链，从而支持任意深度电路，使同态推理从"有限深度"推广到"任意深度"。
+    TenSEAL 尚不支持 bootstrapping，可迁移至 OpenFHE 或 HEaaN 框架实现。
+
+    \item \textbf{多方安全计算融合}：结合秘密共享（Secret Sharing，如 SPDZ 协议）与 HE，
+    实现多参与方的联合统计分析或联合训练，解除对单一可信服务端的依赖，
+    进一步降低单点信任假设。这也是联邦学习与 MPC 融合的重要研究方向。
+
+    \item \textbf{GPU/硬件加速}：利用 CUDA 加速 CKKS 的核心运算——数论变换（NTT）的多项式乘法，
+    理论上可将推理延迟从 18 ms 降低至 1 ms 量级，满足在线服务的响应需求。
+    此外，专用 HE 加速芯片（如 F1、CraterLake）也是近年学术界的热点研究方向。
+\end{enumerate}
