@@ -2,8 +2,150 @@
 
 \subsection{整体系统架构}
 
+本系统采用分层架构设计，自底向上分为\textbf{基础依赖层}、\textbf{加密原语层}和\textbf{应用服务层}三层，
+各层职责清晰，模块间通过显式接口解耦。图~\ref{fig:arch} 展示了系统的整体架构与模块依赖关系。
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+    box/.style={rectangle, rounded corners=4pt, draw=black!60,
+                minimum width=3.2cm, minimum height=1cm, text centered,
+                font=\small},
+    arrow/.style={->, >=Stealth, thick, draw=black!70},
+    layerlabel/.style={font=\footnotesize\bfseries, text=black!50}
+]
+    % --- 基础依赖层 ---
+    \node[box, fill=gray!18] (gmpy2)   at (0,0)   {\texttt{gmpy2}\\大整数运算};
+    \node[box, fill=gray!18] (tenseal) at (4.5,0)  {\texttt{TenSEAL}\\CKKS 后端};
+    \node[box, fill=gray!18] (sklearn) at (9,0)    {\texttt{scikit-learn}\\模型训练};
+
+    % --- 加密原语层 ---
+    \node[box, fill=blue!12] (paillier) at (0,2.5)  {\texttt{he.paillier}\\Paillier PHE};
+    \node[box, fill=blue!12] (ckks)     at (4.5,2.5) {\texttt{he.ckks}\\CKKS FHE};
+
+    % --- 应用服务层 ---
+    \node[box, fill=green!15] (ppml)  at (7.5,5)   {\texttt{he.ppml}\\隐私 ML 推理};
+    \node[box, fill=orange!18] (apps) at (0,5)     {演示应用\\(\texttt{apps/})};
+    \node[box, fill=orange!18] (bench) at (3.8,5)  {性能基准\\(\texttt{benchmarks/})};
+
+    % --- 层标签 ---
+    \node[layerlabel] at (-2.5, 0)   {依赖层};
+    \node[layerlabel] at (-2.5, 2.5) {原语层};
+    \node[layerlabel] at (-2.5, 5)   {应用层};
+
+    % --- 横向分隔线 ---
+    \draw[dashed, black!25] (-1.8, 1.25) -- (11, 1.25);
+    \draw[dashed, black!25] (-1.8, 3.75) -- (11, 3.75);
+
+    % --- 依赖箭头 ---
+    \draw[arrow] (gmpy2)   -- (paillier);
+    \draw[arrow] (tenseal) -- (ckks);
+    \draw[arrow] (sklearn) -- (ppml);
+    \draw[arrow] (ckks)    -- (ppml);
+    \draw[arrow] (paillier) -- (apps);
+    \draw[arrow] (ckks)    -- (apps);
+    \draw[arrow] (paillier) -- (bench);
+    \draw[arrow] (ckks)    -- (bench);
+\end{tikzpicture}
+\caption{系统整体架构与模块依赖关系（箭头方向表示依赖方向）}
+\label{fig:arch}
+\end{figure}
+
+三层架构的设计哲学如下：
+
+\begin{itemize}[leftmargin=2em]
+    \item \textbf{基础依赖层}封装了所有外部库依赖，包括 \texttt{gmpy2}（高性能大整数与模运算）、
+          \texttt{TenSEAL}（基于 Microsoft SEAL 的 Python CKKS 封装）和 \texttt{scikit-learn}（逻辑回归模型训练）。
+          该层对上层完全透明，上层代码不直接调用外部库，而是通过加密原语层的接口间接使用。
+
+    \item \textbf{加密原语层}是系统的核心，提供标准化的加解密与密文运算接口。
+          \texttt{he.paillier} 模块从零实现了完整的 Paillier 方案；
+          \texttt{he.ckks} 模块对 TenSEAL 进行了符合项目接口规范的封装，
+          统一了参数管理和上下文初始化逻辑。
+
+    \item \textbf{应用服务层}在原语层之上构建具体功能：演示应用展示各方案的典型用例，
+          性能基准测量加解密与同态运算的时延，PPML 模块实现完整的隐私保护推理流水线。
+\end{itemize}
+
 \subsection{Paillier PHE 模块设计}
+
+\texttt{he.paillier} 模块提供三个核心类，如表~\ref{tab:paillier-api} 所示：
+
+\begin{table}[h]
+\centering
+\caption{Paillier 模块 API 设计}
+\label{tab:paillier-api}
+\begin{tabular}{lll}
+\toprule
+\textbf{类/方法} & \textbf{功能} & \textbf{说明} \\
+\midrule
+\texttt{PaillierKeyPair} & 密钥对容器 & 持有公钥 $(n, g)$ 和私钥 $(\lambda, \mu)$ \\
+\texttt{PaillierPublicKey.encrypt(m)} & 加密 & 返回 \texttt{PaillierCiphertext}，含随机数 $r$ \\
+\texttt{PaillierPrivateKey.decrypt(c)} & 解密 & 返回明文整数 \\
+\texttt{PaillierCiphertext.\_\_add\_\_} & 密文加法 & $c_1 \cdot c_2 \bmod n^2$ \\
+\texttt{PaillierCiphertext.\_\_mul\_\_} & 标量乘法 & $c^k \bmod n^2$ \\
+\texttt{keygen(key\_size)} & 密钥生成 & 默认 2048-bit，使用 \texttt{gmpy2.mpz} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+模块的密钥生成采用标准 Paillier 简化构造（$g = n+1$），
+素数生成通过多轮 Miller-Rabin 测试保证安全强度。
+加密操作每次引入新的随机数 $r$ 以实现语义安全（IND-CPA）。
+密文运算重载了 Python 运算符，使上层代码可自然地写出 \texttt{c1 + c2} 和 \texttt{k * c} 形式的表达式，
+兼顾了安全性与易用性。
 
 \subsection{CKKS FHE 模块设计}
 
+\texttt{he.ckks} 模块封装了 TenSEAL 的上下文初始化与向量运算，提供如下核心接口：
+
+\begin{itemize}[leftmargin=2em]
+    \item \texttt{CKKSContext}：持有 TenSEAL 上下文对象，统一管理多项式模数度 $n$、
+          系数模数位宽列表及缩放因子 $\Delta$，确保整个生命周期内参数一致。
+    \item \texttt{CKKSVector.encrypt(v)}：将实数向量 $\mathbf{v}$ 加密为 CKKS 密文向量，
+          内部执行编码（将浮点数映射至多项式系数）与加密两步操作。
+    \item \texttt{CKKSVector.dot(w)}：密文-明文内积，即 $\langle \mathbf{c}, \mathbf{w} \rangle$，
+          避免了密文-密文乘法的高开销，是 PPML 推理的核心原语。
+    \item \texttt{CKKSVector.decrypt()}：解密并返回近似实数向量，误差在 $2^{-40}$ 量级。
+\end{itemize}
+
+模块的参数设计遵循 HomomorphicEncryption.org 安全标准，默认选取 $n=8192$、
+系数模数位宽 $[60, 40, 40, 60]$，在 128-bit 安全级别下支持乘法深度为 2 的计算，
+足以完成 PPML 所需的一次密文-明文 dot product 操作。
+
 \subsection{隐私保护机器学习推理模块设计}
+
+\texttt{he.ppml} 模块将 CKKS 加密与 scikit-learn 逻辑回归模型结合，
+实现完整的隐私保护二分类推理流水线，具体流程如图~\ref{fig:ppml-flow} 所示：
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+    step/.style={rectangle, rounded corners=3pt, draw=black!60, fill=blue!8,
+                 minimum width=4cm, minimum height=0.9cm, text centered, font=\small},
+    decision/.style={rectangle, rounded corners=3pt, draw=black!60, fill=green!12,
+                     minimum width=4cm, minimum height=0.9cm, text centered, font=\small},
+    arrow/.style={->, >=Stealth, thick},
+    label/.style={font=\footnotesize, text=black!60}
+]
+    \node[step] (train) at (0,0)     {明文训练\\(\texttt{scikit-learn LR})};
+    \node[step] (enc)   at (0,-1.8)  {客户端加密\\$\mathbf{c} \leftarrow \text{CKKS.Enc}(\mathbf{x})$};
+    \node[step] (dot)   at (0,-3.6)  {服务端同态计算\\$s \leftarrow \text{dot}(\mathbf{c}, \mathbf{w}) + b$};
+    \node[step] (dec)   at (0,-5.4)  {客户端解密\\$\hat{s} \leftarrow \text{CKKS.Dec}(s)$};
+    \node[decision] (cls) at (0,-7.2) {分类决策\\$\hat{y} = \mathbf{1}[\hat{s} > 0]$};
+
+    \draw[arrow] (train) -- (enc) node[label, midway, right=0.1cm] {$\mathbf{w}, b$ 固定};
+    \draw[arrow] (enc)   -- (dot) node[label, midway, right=0.1cm] {密文 $\mathbf{c}$ 上传};
+    \draw[arrow] (dot)   -- (dec) node[label, midway, right=0.1cm] {密文结果返回};
+    \draw[arrow] (dec)   -- (cls) node[label, midway, right=0.1cm] {明文得分};
+\end{tikzpicture}
+\caption{PPML 隐私保护推理流水线}
+\label{fig:ppml-flow}
+\end{figure}
+
+核心设计决策在于：服务方持有模型权重 $\mathbf{w}$ 和偏置 $b$，客户端只上传加密特征，
+服务方在密文上完成内积运算后将密文结果返回给客户端，由客户端解密并做符号判断。
+全程 $\mathbf{x}$ 不以明文形式暴露，满足半诚实安全模型下的隐私保护要求。
+
+在 breast\_cancer 数据集上，系统在明文推理精度 97.4\%、加密推理精度 97.4\% 的条件下，
+单样本推理时延约 18.3\,ms，展示了 CKKS 在实际 PPML 场景中的可用性。

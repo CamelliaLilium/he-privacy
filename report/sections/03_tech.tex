@@ -4,22 +4,266 @@
 
 \subsubsection{数学基础与安全假设}
 
-\subsubsection{密钥生成算法}
+Paillier 加密体系由 Pascal Paillier 于1999年提出，其安全性建立在如下计算困难假设之上：
+
+\begin{definition}[合成数剩余类假设（DCRA）]
+设 $n = pq$（$p, q$ 为大素数），给定从 $\mathbb{Z}^*_{n^2}$ 中均匀随机采样的元素 $z$，
+区分 $z$ 是否为 $n$ 次剩余（即是否存在 $y \in \mathbb{Z}^*_{n^2}$ 使得 $z = y^n \bmod n^2$）
+在概率多项式时间内计算上不可行。
+\end{definition}
+
+方案的核心代数结构基于 $\mathbb{Z}^*_{n^2}$ 上的运算。
+令 $\lambda(n) = \text{lcm}(p-1, q-1)$（Carmichael 函数）。
+定义辅助函数：
+$$L(x) = \frac{x - 1}{n} \quad \left(x \equiv 1 \pmod{n},\ x \in \mathbb{Z}_{n^2}\right)$$
+
+\textbf{关键性质：}对 $g = n+1$，由二项式展开可得
+$$g^\lambda = (1 + n)^\lambda \equiv 1 + n\lambda \pmod{n^2}$$
+因此 $L(g^\lambda \bmod n^2) = \lambda$，进而 $\mu = \lambda^{-1} \bmod n$ 为私钥核心参数。
+
+\subsubsection{密钥生成、加密与解密算法}
+
+\begin{algorithm}[H]
+\DontPrintSemicolon
+\SetAlgoLined
+\KwIn{安全参数 $k$（比特数，如 $k=2048$）}
+\KwOut{公钥 $\mathsf{pk} = (n, g)$，私钥 $\mathsf{sk} = (\lambda, \mu)$}
+
+\BlankLine
+\tcp{步骤1：生成安全素数对}
+生成两个 $k/2$ 比特安全素数 $p, q$，满足 $\gcd(pq, (p-1)(q-1)) = 1$\;
+\BlankLine
+\tcp{步骤2：计算模数与 Carmichael 函数}
+$n \leftarrow pq$\;
+$\lambda \leftarrow \text{lcm}(p-1, q-1)$\;
+\BlankLine
+\tcp{步骤3：确定生成元（简化构造）}
+$g \leftarrow n + 1$ \quad \textit{//  满足 $\text{ord}(g)$ 整除 $n\lambda$}\;
+\BlankLine
+\tcp{步骤4：计算模逆}
+$\mu \leftarrow \left(L\!\left(g^{\lambda} \bmod n^2\right)\right)^{-1} \bmod n$\;
+\BlankLine
+\Return{$\mathsf{pk} = (n, g)$，$\mathsf{sk} = (\lambda, \mu)$}
+\caption{Paillier 密钥生成 $\mathsf{KeyGen}(k)$}
+\end{algorithm}
+
+\begin{algorithm}[H]
+\DontPrintSemicolon
+\SetAlgoLined
+\KwIn{公钥 $(n, g)$，明文 $m \in \mathbb{Z}_n$}
+\KwOut{密文 $c \in \mathbb{Z}^*_{n^2}$}
+
+随机选取 $r \xleftarrow{\$} \mathbb{Z}^*_n$（使用 \texttt{gmpy2} 生成密码学强随机数）\;
+$c \leftarrow g^m \cdot r^n \bmod n^2$\;
+\Return{$c$}
+\caption{Paillier 加密 $\mathsf{Enc}(\mathsf{pk}, m)$}
+\end{algorithm}
+
+\begin{algorithm}[H]
+\DontPrintSemicolon
+\SetAlgoLined
+\KwIn{私钥 $(\lambda, \mu)$，密文 $c \in \mathbb{Z}^*_{n^2}$}
+\KwOut{明文 $m \in \mathbb{Z}_n$}
+
+$m \leftarrow L\!\left(c^{\lambda} \bmod n^2\right) \cdot \mu \bmod n$\;
+\Return{$m$}
+\caption{Paillier 解密 $\mathsf{Dec}(\mathsf{sk}, c)$}
+\end{algorithm}
 
 \subsubsection{同态性代数证明}
 
+\textbf{定理1（加法同态性）：}设 $c_1 = \mathsf{Enc}(m_1, r_1)$，$c_2 = \mathsf{Enc}(m_2, r_2)$，则
+$$\mathsf{Dec}(c_1 \cdot c_2 \bmod n^2) = m_1 + m_2 \bmod n$$
+
+\begin{proof}
+直接展开密文乘积：
+\begin{align*}
+c_1 \cdot c_2 &= \left(g^{m_1} r_1^n\right) \cdot \left(g^{m_2} r_2^n\right) \bmod n^2 \\
+              &= g^{m_1 + m_2} \cdot (r_1 r_2)^n \bmod n^2
+\end{align*}
+这与以明文 $m_1 + m_2$、随机数 $r_1 r_2$ 执行一次 $\mathsf{Enc}(m_1+m_2, r_1 r_2)$ 的结果完全相同。
+对其解密：
+$$L\!\left((c_1 c_2)^\lambda \bmod n^2\right) \cdot \mu \bmod n = (m_1 + m_2) \bmod n \qquad \square$$
+\end{proof}
+
+\textbf{定理2（标量乘法同态性）：}设 $c = \mathsf{Enc}(m, r)$，$k \in \mathbb{Z}$，则
+$$\mathsf{Dec}(c^k \bmod n^2) = k \cdot m \bmod n$$
+
+\begin{proof}
+$$c^k = \left(g^m r^n\right)^k = g^{km} \cdot (r^k)^n \bmod n^2 = \mathsf{Enc}(km, r^k)$$
+解密后得 $km \bmod n$。\hfill$\square$
+\end{proof}
+
+两个定理共同保证：对于任意线性函数 $f(m_1, \ldots, m_t) = \sum_{i} a_i m_i$，
+可以完全在密文域内计算，无需解密任何中间结果，直接满足隐私统计与联合计算的核心需求。
+
+\subsubsection{实现细节与安全强化}
+
+本系统在实现中额外做了如下安全加固：
+\begin{itemize}[leftmargin=2em]
+    \item \textbf{随机数质量}：使用 \texttt{gmpy2.mpz\_urandomb} 结合操作系统熵源，
+          保证随机数 $r$ 与 $n$ 互素且分布均匀，防止弱随机数导致的语义安全失效。
+    \item \textbf{模运算防侧信道}：所有幂模运算通过 \texttt{gmpy2.powmod} 完成，
+          底层使用蒙哥马利乘法，具备一定的时序攻击防护。
+    \item \textbf{密钥位宽}：默认采用 2048-bit 密钥，对应约 112-bit 安全级别，
+          满足 NIST SP 800-57 对中长期安全的推荐。
+\end{itemize}
+
 \subsection{CKKS 近似全同态加密}
 
-\subsubsection{环上学习与误差问题（RLWE）}
+\subsubsection{环上带误差学习问题（RLWE）}
+
+CKKS 方案的安全性归约至如下困难问题：
+
+\begin{definition}[环上带误差学习问题（RLWE）]
+设多项式环 $R = \mathbb{Z}[x]/(x^n + 1)$（$n$ 为2的幂次），$R_q = R/qR$。
+选取秘密元素 $s \xleftarrow{\$} R_q$，误差分布 $\chi$（通常为离散高斯分布）。
+给定若干样本对 $(a_i, b_i)$（其中 $a_i \xleftarrow{\$} R_q$，$b_i = a_i s + e_i$，$e_i \leftarrow \chi$），
+在概率多项式时间内区分 $(a_i, b_i)$ 与均匀随机对 $(a_i, u_i)$（$u_i \xleftarrow{\$} R_q$）在计算上不可行。
+\end{definition}
+
+RLWE 被证明在量子计算模型下仍然困难（基于最短向量问题 SVP 在理想格上的困难性），
+这使得 CKKS 在后量子密码学意义下具有安全保障，优于 RSA 和 Paillier（后者面临量子 Shor 算法威胁）。
+
+\subsubsection{CKKS 编码与近似算术}
+
+CKKS 由 Cheon、Kim、Kim 和 Song 于2017年提出，其创新在于引入\textbf{近似算术}：
+允许密文携带有界误差 $\varepsilon$，以换取显著的性能提升。
+
+\textbf{编码过程}（明文多项式编码）：将 $N/2$ 个复数（或 $N$ 个实数）打包至一个次数为 $N-1$ 的多项式，
+通过离散傅里叶变换（DFT）的逆变换实现。具体地，设明文向量 $\mathbf{v} \in \mathbb{R}^{N/2}$，
+编码函数将其映射为 $m(x) \in R$，满足 $m(\zeta^j) \approx \Delta \cdot v_j$（$\zeta$ 为 $2N$ 次本原单位根，$\Delta$ 为缩放因子）。
+
+\textbf{加密}：$\mathsf{ct} = (b, a) = (a \cdot s + e + m, -a) \in R_q^2$，
+其中 $a \xleftarrow{\$} R_q$，$e \leftarrow \chi$。
+
+\textbf{乘法与重缩放（Rescaling）}：每次密文-密文乘法使得缩放因子变为 $\Delta^2$，
+同时噪声增长。CKKS 引入 Rescaling 操作将系数模数 $q$ 除以 $\Delta$，
+在截断最低有效位的同时将缩放因子恢复为 $\Delta$，实现噪声管理。
 
 \subsubsection{近似运算与噪声管理}
 
-\subsubsection{安全参数选取}
+本系统采用如下 CKKS 参数配置（满足 HomomorphicEncryption.org 128-bit 安全标准）：
+
+\begin{table}[h]
+\centering
+\caption{本系统 CKKS 安全参数}
+\label{tab:ckks-params}
+\begin{tabular}{ll}
+\toprule
+\textbf{参数} & \textbf{取值与说明} \\
+\midrule
+多项式模数度 $n$ & 8192（对应安全级别 $\geq$128-bit） \\
+系数模数位宽列表 & $[60, 40, 40, 60]$（总计 200 bits）\\
+缩放因子 $\Delta$ & $2^{40}$（约 12 位有效十进制精度）\\
+支持乘法深度 & 2（模数链含2个中间素数，各40 bit）\\
+向量槽数 & 4096（$n/2$，SIMD 并行处理4096维向量）\\
+近似误差上界 & $< 2^{-40} \approx 9 \times 10^{-13}$（相对误差）\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+模数链设计 $[q_0, q_1, q_2, q_L] = [2^{60}, 2^{40}, 2^{40}, 2^{60}]$ 的含义如下：
+$q_L$ 为特殊素数（用于密钥切换），$q_0$ 为最终保留的模数（决定解密精度），
+中间层 $q_1, q_2$ 各支持一次 Rescaling 操作对应一次乘法深度消耗。
+对于 PPML 场景，一次密文-明文内积仅需一次乘法，乘法深度为1，参数配置有充足余量。
+
+\subsubsection{安全参数选取依据}
+
+多项式模数度 $n = 8192$ 的选取依据如下：
+根据格密码标准化文档（HomomorphicEncryption.org 2018 白皮书），
+在系数模数总位宽 $\log_2 q \leq 218$ 的条件下，$n = 8192$ 对应的安全级别约为 128-bit（经典）和 128-bit（量子），
+满足当前密码学实践的最低安全标准。若需更深的电路（如神经网络推理），应将 $n$ 扩大至16384或32768，
+相应地增大模数链以匹配所需乘法深度，但同时计算与内存开销会线性至平方级增长。
 
 \subsection{隐私保护机器学习推理（PPML）}
 
 \subsubsection{威胁模型}
 
+本系统采用\textbf{半诚实（Semi-honest）对手模型}，又称诚实但好奇模型：
+
+\begin{itemize}[leftmargin=2em]
+    \item \textbf{服务方}（持有模型权重 $\mathbf{w}, b$）：严格按协议步骤执行，
+          但会尝试从收到的全部密文中推断客户端输入 $\mathbf{x}$ 的任何信息。
+    \item \textbf{客户端}：持有原始特征向量 $\mathbf{x}$ 与 CKKS 私钥，
+          按协议规范发送加密特征并解密服务方返回的结果。
+\end{itemize}
+
+\textbf{安全目标}：在半诚实模型下，服务方在整个推理过程中接收到的信息（密文 $\mathbf{c}$
+和密文内积结果 $s$）在语义上与 CKKS 的 IND-CPA 安全性等价，无法以不可忽略的概率恢复 $\mathbf{x}$。
+
+本系统不防护以下攻击面：
+\begin{itemize}[leftmargin=2em]
+    \item \textbf{恶意服务方}：若服务方偏离协议（如返回错误密文），客户端无法检测。
+    \item \textbf{模型逆向攻击}：攻击者通过大量查询推断模型参数（本系统假设模型权重已知于服务方，不保护模型隐私）。
+    \item \textbf{侧信道攻击}：硬件时序、功耗等物理侧信道不在软件层防护范围内。
+\end{itemize}
+
 \subsubsection{同态线性评估}
 
-\subsubsection{关键优化：无需同态 sigmoid}
+设逻辑回归模型参数为权重向量 $\mathbf{w} \in \mathbb{R}^d$ 和偏置 $b \in \mathbb{R}$（均由服务方明文持有），
+客户端持有待推断特征 $\mathbf{x} \in \mathbb{R}^d$。
+
+\textbf{隐私推理协议}（$\Pi_{\text{PPML}}$）分四步执行：
+
+\begin{enumerate}[leftmargin=2em]
+    \item \textbf{客户端加密}：客户端计算 $\mathbf{c} \leftarrow \text{CKKS.Enc}(\mathbf{x}; \Delta=2^{40})$，
+          将密文发送至服务方。此步引入噪声 $e_1$，保证语义安全。
+
+    \item \textbf{服务方同态内积}：服务方在\emph{不解密}的条件下计算密文-明文内积：
+          \begin{equation}
+              s \leftarrow \text{CKKS.dot}(\mathbf{c}, \mathbf{w}) = \sum_{j=1}^d w_j \cdot c_j
+              \label{eq:he-dot}
+          \end{equation}
+          由于 $\mathbf{w}$ 为明文，此操作仅消耗乘法深度1（密文-明文乘，不计入 Bootstrapping 预算），
+          效率远高于密文-密文乘法。服务方将密文结果 $s$ 返回客户端，\textbf{$\mathbf{x}$ 的明文全程不出现在服务方}。
+
+    \item \textbf{客户端解密与加偏}：客户端解密：
+          \begin{equation}
+              \hat{s} \leftarrow \text{CKKS.Dec}(s) + b \approx \mathbf{w}^\top \mathbf{x} + b
+          \end{equation}
+          近似误差由 CKKS 参数保证：$|\hat{s} - (\mathbf{w}^\top \mathbf{x} + b)| < 2^{-40} \cdot \|\mathbf{w}\| \|\mathbf{x}\|$。
+
+    \item \textbf{分类决策}：
+          \begin{equation}
+              \hat{y} = \mathbf{1}[\hat{s} > 0]
+          \end{equation}
+          对于 breast\_cancer 数据集，特征归一化后决策面距离通常远大于 $2^{-40}$，
+          近似误差对分类结果无影响，实验验证明文与加密推理精度完全一致（97.4\%）。
+\end{enumerate}
+
+\subsubsection{关键优化：无需同态 Sigmoid}
+
+\textbf{朴素方案的问题：}完整的逻辑回归推理需计算 $\sigma(z) = 1/(1 + e^{-z})$。
+在同态电路中，sigmoid 通常用多项式逼近：
+$$\sigma(z) \approx 0.5 + 0.197z - 0.004z^3 \quad (|z| \leq 5)$$
+该近似需要两次密文-密文乘法（计算 $z^2$ 和 $z^3$），乘法深度为2，
+且需额外的 Rescaling 操作，时延显著增加。
+
+\textbf{本系统优化：}对于二分类任务，推理目标仅是判断 $\sigma(z) > 0.5$ 还是 $\sigma(z) \leq 0.5$，
+而 sigmoid 是单调递增函数，因此等价于判断 $z$ 的\textbf{符号}：
+$$\hat{y} = \mathbf{1}[\sigma(\mathbf{w}^\top\mathbf{x} + b) > 0.5] = \mathbf{1}[\mathbf{w}^\top\mathbf{x} + b > 0]$$
+将符号判断移至客户端（解密后的明文域），整个同态电路\textbf{仅需一次密文-明文内积}，
+乘法深度降至1，消除了多项式近似引入的精度损失与噪声积累。
+
+\textbf{优化效果量化：}
+
+\begin{table}[h]
+\centering
+\caption{有无同态 Sigmoid 的推理方案对比}
+\label{tab:sigmoid-opt}
+\begin{tabular}{lll}
+\toprule
+\textbf{指标} & \textbf{朴素方案（含同态 sigmoid）} & \textbf{本系统（无同态 sigmoid）} \\
+\midrule
+密文-密文乘法次数 & 2 & 0 \\
+密文-明文乘法次数 & $d$ & $d$ \\
+所需乘法深度 & 3 & 1 \\
+所需模数链长度 & $\geq$3层 & 2层即足 \\
+单样本推理时延（估计）& $\sim$100\,ms & \textbf{18.3\,ms} \\
+精度损失 & 存在多项式逼近误差 & \textbf{无}（完全等价） \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+此优化是本系统在 PPML 实现上的核心创新点，其思路可推广至任何以符号/阈值为判决准则的二分类模型。
