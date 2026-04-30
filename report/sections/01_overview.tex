@@ -2,6 +2,101 @@
 
 \subsection{隐私计算背景与需求}
 
+随着大数据技术与云计算平台的迅速普及，海量敏感数据的采集、存储与跨机构共享已成为现代信息系统的核心诉求。
+然而，数据的集中化处理与开放流通在带来巨大价值的同时，也使隐私泄露风险急剧上升。
+
+以医疗健康领域为例，医院与科研机构积累了大量患者的基因组数据、影像记录和诊疗历史。
+若将此类数据以明文形式上传至云端进行联合分析，一旦云服务商遭受入侵或内部人员滥权，
+患者的基因信息与病史将彻底暴露，可能引发歧视性保险定价乃至身份盗用等严重后果。
+2015年美国Anthem医疗保险公司数据泄露事件涉及约7900万条患者记录，损失高达数亿美元，即为典型案例。
+
+金融领域同样面临类似困境。银行在反洗钱、信用评分等业务中，迫切需要与其他机构共享交易记录，
+但相关数据受《个人信息保护法》《数据安全法》等法规严格约束，直接共享明文数据面临合规风险。
+联邦征信体系的建设受制于各机构之间的数据孤岛，正是因为缺乏可信的隐私保护计算手段。
+
+传统的隐私保护方法主要包括数据匿名化（如$k$-匿名、差分隐私）与安全多方计算（Secure Multi-Party Computation, MPC）。
+匿名化方法在面对背景知识攻击时往往难以抵御；MPC 方案虽然理论上安全，但通信轮次多、带宽开销大，
+在高维数据场景下效率受限。同态加密（Homomorphic Encryption, HE）提供了一条根本性的解决路径：
+数据始终以密文形式存在于计算方，计算方在无需解密的情况下直接完成分析任务，
+从源头上消除了数据泄露的可能性。
+
 \subsection{同态加密的定义与分类}
 
+同态加密是一类特殊的加密体系，其核心属性在于允许在密文空间内直接执行特定的代数运算，
+且运算结果解密后与对应明文上的运算结果完全一致。
+
+\begin{definition}[同态性]
+设 $E(\cdot)$ 为加密函数，$D(\cdot)$ 为解密函数，$\mathcal{M}$ 为明文空间，$\mathcal{C}$ 为密文空间。
+若对任意明文 $m_1, m_2 \in \mathcal{M}$，存在密文空间上的高效可计算操作 $\oplus_\mathcal{C}$ 使得：
+$$D\!\left(E(m_1) \oplus_\mathcal{C} E(m_2)\right) = m_1 \circ_\mathcal{M} m_2$$
+则称该加密方案关于运算 $\circ_\mathcal{M}$ 具有同态性。
+\end{definition}
+
+根据所支持的密文运算种类与次数，同态加密方案可分为三大类：
+
+\begin{table}[h]
+\centering
+\caption{同态加密方案分类对比}
+\label{tab:he-classification}
+\begin{tabular}{p{3cm}p{3.5cm}p{3.5cm}p{3.5cm}}
+\toprule
+\textbf{类型} & \textbf{支持运算} & \textbf{典型方案} & \textbf{主要局限} \\
+\midrule
+PHE（部分同态加密）& 单一运算（加法\textbf{或}乘法），次数无限 & Paillier（加法）、RSA（乘法）、ElGamal（乘法） & 仅支持一种运算，无法完成通用电路 \\
+\midrule
+SHE（层次同态加密）& 加法与乘法，但乘法深度有限 & BGV、BFV、CKKS & 乘法深度受模数链长度限制，深层电路需 Bootstrapping \\
+\midrule
+FHE（全同态加密）& 任意布尔/算术电路，次数无限 & Gentry 2009、TFHE、FHEW & Bootstrapping 计算开销大，性能是主要瓶颈 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{部分同态加密（PHE）}是历史上最早实现的类别，Paillier 于1999年提出的加法同态方案因其安全性证明严格、
+实现高效而广泛应用于电子投票、隐私统计等领域，本系统的 Paillier 模块即完整复现了该方案。
+
+\textbf{层次同态加密（SHE/LHE）}由 Brakerski 等人于2011年前后系统发展，BGV/BFV 方案支持整数的有界深度加法与乘法运算，
+CKKS 方案则引入近似算术，针对实数/复数向量场景大幅提升了效率，是目前机器学习应用中最主流的 FHE 变体。
+
+\textbf{全同态加密（FHE）}的概念由 Craig Gentry 于2009年首次实现，其关键创新在于 Bootstrapping 技术——
+通过在密文上同态地执行解密电路来刷新噪声，从而突破乘法深度限制，支持任意深度的计算电路。
+
 \subsection{典型同态加密方案对比}
+
+当前国内外主流同态加密框架均已达到工程可用状态，主要系统如下：
+
+\textbf{Microsoft SEAL}~\cite{seal}是微软研究院发布的开源 C++ 库，支持 BFV 与 CKKS 两种方案，
+提供精心优化的 NTT（数论变换）与 RNS（剩余数系统）实现，是学术研究与工业原型中使用最广泛的框架之一。
+TenSEAL~\cite{tenseal} 在 SEAL 之上封装了 Python 接口，本系统 CKKS 模块即基于 TenSEAL 实现。
+
+\textbf{IBM HElib}~\cite{helib}是 IBM Research 发布的同态加密库，
+以支持 BGV 方案和高效 SIMD（单指令多数据）批处理著称，可在单个密文中打包数千个明文槽并行运算，
+显著提高吞吐量，适合大规模数据库查询与密文检索场景。
+
+\textbf{OpenFHE}~\cite{openfhe}（前身为 PALISADE）由多所高校联合开发，
+支持 BFV、BGV、CKKS、TFHE、FHEW 等多种方案，并内置 Bootstrapping 支持，
+是目前方案覆盖最全面的开源框架，适合需要比较多种方案的研究工作。
+
+\textbf{TFHE}~\cite{tfhe}专注于逐比特的门级全同态加密，Bootstrapping 时间已降至毫秒级，
+适用于需要条件分支（比较、最大值等）的应用场景，但其明文空间受限于单比特，处理大整数需将其分解为比特串。
+
+表~\ref{tab:he-comparison} 对上述方案的关键维度进行量化比较：
+
+\begin{table}[h]
+\centering
+\caption{主流同态加密方案关键特性对比}
+\label{tab:he-comparison}
+\begin{tabular}{lllll}
+\toprule
+\textbf{方案/框架} & \textbf{数据类型} & \textbf{支持 Bootstrap} & \textbf{Python 接口} & \textbf{典型应用} \\
+\midrule
+Paillier（自实现）& 大整数 & 不适用（PHE）& 是 & 隐私统计、电子投票 \\
+CKKS / SEAL     & 实数向量 & 部分支持 & TenSEAL & 机器学习推理 \\
+BGV / HElib     & 整数向量 & 是 & 有限 & 数据库查询 \\
+TFHE / OpenFHE  & 比特 & 是（毫秒级）& 有限 & 逻辑电路、比较运算 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+综合考虑实现难度、Python 生态兼容性与应用场景覆盖度，本系统选取 \textbf{Paillier PHE}（自实现，验证加法同态原理）
+与 \textbf{CKKS FHE}（基于 TenSEAL，支持机器学习向量运算）作为核心加密原语，
+并在 CKKS 之上构建隐私保护机器学习推理模块（PPML），形成从理论到应用的完整技术栈。
