@@ -1,0 +1,76 @@
+\documentclass[12pt, a4paper]{article}
+
+% --- 中文支持 ---
+\usepackage[UTF8, heading=true]{ctex}
+
+% --- 页面布局 ---
+\usepackage[top=2.5cm, bottom=2.5cm, left=3cm, right=2.5cm]{geometry}
+
+% --- 数学 ---
+\usepackage{amsmath, amssymb, amsthm}
+
+% --- 算法伪代码 ---
+\usepackage[ruled, vlined, linesnumbered]{algorithm2e}
+
+% --- 代码高亮 ---
+\usepackage{listings}
+\usepackage{xcolor}
+\lstset{
+    basicstyle=\small\ttfamily,
+    keywordstyle=\color{blue},
+    commentstyle=\color{gray},
+    stringstyle=\color{teal},
+    breaklines=true,
+    frame=single,
+    numbers=left,
+    numberstyle=\tiny\color{gray},
+}
+
+% --- 图表 ---
+\usepackage{graphicx}
+\usepackage{tikz}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usetikzlibrary{shapes.geometric, arrows.meta, positioning}
+
+% --- 表格 ---
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{longtable}
+
+% --- 页眉页脚 ---
+\usepackage{fancyhdr}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[C]{\small 北京邮电大学《信息安全编程技术与实例开发》课程项目报告}
+\fancyfoot[C]{\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+% --- 超链接 ---
+\usepackage[hidelinks]{hyperref}
+
+% --- 其他 ---
+\usepackage{enumitem}
+\usepackage{caption}
+\setlength{\parindent}{2em}
+\setlength{\parskip}{0.3em}
+
+\begin{document}
+
+% 封面和评分表
+\input{cover}
+
+\newpage
+\setcounter{page}{1}
+\tableofcontents
+\newpage
+
+% 正文章节
+\input{sections/01_overview}
+\input{sections/02_architecture}
+\input{sections/03_tech}
+\input{sections/04_impl}
+\input{sections/05_conclusion}
+
+\end{document}

@@ -1,0 +1,306 @@
+\section{技术实现详情}
+
+\subsection{Paillier PHE 实现}
+
+\subsubsection{密钥生成实现}
+
+密钥生成的核心是生成两个等长大素数并利用 Carmichael 函数构造私钥参数。
+实现采用 $g = n+1$ 的简化 Paillier 方案，利用二项式定理的近似关系
+$g^m \bmod n^2 = (1+n)^m \bmod n^2 \approx 1 + mn$，
+从而避免了一般化方案中对 $g$ 的额外约束检验。
+
+\begin{lstlisting}[language=Python, caption={Paillier 密钥生成核心代码（\texttt{he/paillier/keys.py}）}]
+@classmethod
+def generate(cls, bits: int = 2048) -> "PaillierKeyPair":
+    half = bits // 2
+
+    # Generate two distinct primes of equal bit length
+    p = generate_prime(half)
+    q = generate_prime(half)
+    while q == p:
+        q = generate_prime(half)
+
+    n = p * q
+    n_sq = n * n
+
+    # lambda = lcm(p-1, q-1) = (p-1)*(q-1) // gcd(p-1, q-1)
+    p1, q1 = p - 1, q - 1
+    lam = p1 * q1 // gmpy2.gcd(p1, q1)
+
+    # g = n + 1 (simplified Paillier)
+    g = n + 1
+
+    # L(x) = (x - 1) // n
+    gl = gmpy2.powmod(g, lam, n_sq)
+    l_gl = (gl - 1) // n
+
+    # mu = L(g^lambda mod n^2)^{-1} mod n
+    mu = gmpy2.invert(l_gl, n)
+
+    pub  = PaillierPublicKey(n=n, n_sq=n_sq)
+    priv = PaillierPrivateKey(lam=lam, mu=mu, n=n, n_sq=n_sq)
+    return cls(public=pub, private=priv)
+\end{lstlisting}
+
+加密函数利用同样的 $g = n+1$ 捷径，将 $g^m \bmod n^2$ 直接替换为 $1 + mn \bmod n^2$，
+再乘以随机化因子 $r^n \bmod n^2$（$r \in [2, n-1]$，$\gcd(r,n)=1$）：
+
+\begin{lstlisting}[language=Python, caption={Paillier 加密函数（\texttt{he/paillier/crypto.py}）}]
+def encrypt(pub: PaillierPublicKey, plaintext: int) -> CipherText:
+    m = mpz(plaintext)
+    n, n_sq = pub.n, pub.n_sq
+
+    # g^m mod n^2 using g=n+1: (1 + n)^m mod n^2 = 1 + m*n
+    gm = (1 + m * n) % n_sq
+
+    # Choose random r in [2, n-1] with gcd(r, n) = 1
+    while True:
+        r = mpz(random.randint(2, int(n) - 1))
+        if gmpy2.gcd(r, n) == 1:
+            break
+
+    rn = gmpy2.powmod(r, n, n_sq)
+    c  = gmpy2.mpz(gm * rn % n_sq)
+    return CipherText(value=c, pub=pub)
+\end{lstlisting}
+
+\subsubsection{同态运算实现}
+
+加法同态性基于密文乘法：$\mathrm{Enc}(m_1 + m_2) = \mathrm{Enc}(m_1) \cdot \mathrm{Enc}(m_2) \bmod n^2$。
+标量乘法通过模幂运算实现，负标量经由模逆处理。
+
+\begin{lstlisting}[language=Python, caption={CipherText 同态运算（\texttt{he/paillier/crypto.py}）}]
+def __add__(self, other: "CipherText") -> "CipherText":
+    """Homomorphic addition: Enc(m1 + m2) = Enc(m1) * Enc(m2) mod n^2."""
+    assert self.pub.n == other.pub.n, "Ciphertexts must share the same public key"
+    return CipherText(
+        value=gmpy2.mpz(self.value * other.value % self.pub.n_sq),
+        pub=self.pub,
+    )
+
+def __mul__(self, scalar: int) -> "CipherText":
+    """Scalar multiplication: Enc(m * k) = Enc(m)^k mod n^2."""
+    n_sq = self.pub.n_sq
+    if scalar >= 0:
+        new_val = gmpy2.powmod(self.value, mpz(scalar), n_sq)
+    else:
+        # Enc(-m) = modular inverse of Enc(m)
+        inv     = gmpy2.invert(self.value, n_sq)
+        new_val = gmpy2.powmod(inv, mpz(-scalar), n_sq)
+    return CipherText(value=gmpy2.mpz(new_val), pub=self.pub)
+\end{lstlisting}
+
+\subsubsection{正确性测试结果}
+
+针对 Paillier 模块编写了 5 项单元测试，覆盖基础加解密、同态加法、标量乘法、链式求和以及随机化特性验证：
+
+\begin{verbatim}
+tests/test_paillier.py::test_encrypt_decrypt       PASSED
+tests/test_paillier.py::test_homomorphic_add       PASSED
+tests/test_paillier.py::test_scalar_mul            PASSED
+tests/test_paillier.py::test_chained_add           PASSED
+tests/test_paillier.py::test_randomized_ciphertext PASSED
+5 passed in 0.05s
+\end{verbatim}
+
+其中 \texttt{test\_randomized\_ciphertext} 验证了概率加密特性——对同一明文两次加密产生不同密文，
+确保攻击者无法通过密文比较推断明文相等性。
+
+% ─────────────────────────────────────────────────────────────────
+\subsection{TenSEAL CKKS 封装}
+
+\subsubsection{安全参数配置}
+
+CKKS 上下文采用 HomomorphicEncryption.org 标准的 128-bit 安全参数集，
+多项式模数次数 $N = 8192$，系数模链 $[60, 40, 40, 60]$ 共 200 位，
+满足标准安全边界（$\leq 218$ 位）。乘法深度为 2，足以支持 PPML dot product 推理。
+
+\begin{lstlisting}[language=Python, caption={CKKS 安全参数配置（\texttt{he/ckks/context.py}）}]
+@classmethod
+def standard128(cls) -> "CKKSContext":
+    """128-bit security level (HomomorphicEncryption.org standard).
+
+    poly_modulus_degree=8192 -> 128-bit security with coeff_mod total ~218 bits.
+    Multiplicative depth: 2 (sufficient for dot product in PPML).
+    """
+    ctx = ts.context(
+        ts.SCHEME_TYPE.CKKS,
+        poly_modulus_degree=8192,
+        coeff_mod_bit_sizes=[60, 40, 40, 60],
+    )
+    ctx.generate_galois_keys()
+    ctx.global_scale = 2**40
+    return cls(_ctx=ctx)
+\end{lstlisting}
+
+全局缩放因子 $\Delta = 2^{40}$ 在精度和计算范围之间取得平衡：
+过小的 $\Delta$ 会放大舍入误差，过大则压缩可用系数模空间。
+
+\subsubsection{向量运算实现}
+
+CKKS 向量封装了 TenSEAL 的底层接口，对外提供加密、解密、加法和 dot product 方法。
+dot product 优先调用 TenSEAL 原生 \texttt{dot} 接口，降级路径通过 \texttt{plain\_tensor} 兼容旧版本。
+
+\begin{lstlisting}[language=Python, caption={CKKSVector 核心方法（\texttt{he/ckks/ops.py}）}]
+@classmethod
+def encrypt(cls, ctx: "CKKSContext", data: list[float]) -> "CKKSVector":
+    vec = ts.ckks_vector(ctx._ctx, data)
+    return cls(_vec=vec)
+
+def decrypt(self) -> list[float]:
+    result = self._vec.decrypt()
+    if hasattr(result, "tolist"):
+        return result.tolist()
+    return list(result)
+
+def __add__(self, other: "CKKSVector") -> "CKKSVector":
+    return CKKSVector(_vec=self._vec + other._vec)
+
+def dot(self, plain: list[float]) -> "CKKSVector":
+    """Dot product with a plaintext vector (most efficient for PPML)."""
+    try:
+        return CKKSVector(_vec=self._vec.dot(plain))
+    except Exception:
+        plain_tensor = ts.plain_tensor(plain)
+        return CKKSVector(_vec=self._vec.dot(plain_tensor))
+\end{lstlisting}
+
+\subsubsection{精度验证}
+
+CKKS 模块共 5 项测试，验证加解密误差、同态加法误差、dot product 精度及多次叠加后的误差累积：
+
+\begin{verbatim}
+tests/test_ckks.py::test_encrypt_decrypt          PASSED
+tests/test_ckks.py::test_homomorphic_add          PASSED
+tests/test_ckks.py::test_dot_product              PASSED
+tests/test_ckks.py::test_randomized_ciphertext    PASSED
+tests/test_ckks.py::test_precision_multiple_ops   PASSED
+5 passed in 1.87s
+\end{verbatim}
+
+所有测试使用 $\texttt{atol}=10^{-3}$ 至 $10^{-2}$ 的容差阈值，
+其中 \texttt{test\_precision\_multiple\_ops} 进行了 5 次连续加法，
+验证误差不超过 $10^{-2}$，符合 CKKS 近似误差的预期量级。
+
+% ─────────────────────────────────────────────────────────────────
+\subsection{PPML 推理实现与精度验证}
+
+\subsubsection{加密推理核心实现}
+
+加密推理的核心思想是：服务端持有明文模型权重，客户端将特征向量加密后上传；
+服务端在密文空间完成 $\mathbf{w} \cdot \mathbf{x}$ 的 dot product，
+返回加密结果；客户端解密后加上明文 bias，最终做符号判决。
+
+\begin{lstlisting}[language=Python, caption={加密推理 predict 方法（\texttt{he/ppml/inference.py}）}]
+def predict(self, x_scaled: list[float]) -> int:
+    """Predict label for a single scaled feature vector.
+
+    x_scaled must already be normalized (apply scaler before calling).
+    The score dot(w, x) + b is computed homomorphically (dot part),
+    then bias is added in plaintext after decryption.
+    No sigmoid needed: label = 1 if score > 0 else 0.
+    """
+    enc_x    = CKKSVector.encrypt(self.ctx, x_scaled)
+    enc_dot  = enc_x.dot(self.weights)
+    dot_val  = enc_dot.decrypt()[0]
+    # dot_val = w.x (computed homomorphically); bias is plaintext
+    score    = dot_val + self.bias
+    return 1 if score > 0 else 0
+\end{lstlisting}
+
+该设计将 sigmoid 函数移除，改为直接比较 score 与 0 的大小。
+这是可行的，因为 Logistic Regression 推理阶段只需要线性分类面，
+而非概率输出，从而将所需乘法深度降为 1，完全在 \texttt{standard128} 参数范围内。
+
+\subsubsection{精度对比}
+
+在 Wisconsin 乳腺癌数据集上，对明文推理与加密推理分别评测，结果如表~\ref{tab:ppml_acc} 所示。
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lcc}
+\toprule
+方法 & 测试集准确率 & 平均推理延迟 \\
+\midrule
+明文逻辑回归 & 97.4\% & $< 0.1\,\mathrm{ms}$ \\
+CKKS 加密推理 & 97.4\% & $18.3\,\mathrm{ms}$ \\
+\midrule
+精度差异 & 0.0\% & $\times 183$ 开销 \\
+\bottomrule
+\end{tabular}
+\caption{明文推理与加密推理对比（breast\_cancer 数据集，114 个测试样本）}
+\label{tab:ppml_acc}
+\end{table}
+
+加密推理在 114 个测试样本上与明文推理的预测结果完全一致，精度差异为 0.0\%，
+验证了 CKKS 的近似误差不影响最终的分类决策。延迟开销主要来源于 CKKS-1024
+的 dot product（约 18.3 ms/次），在对隐私要求高的离线场景中可以接受。
+
+% ─────────────────────────────────────────────────────────────────
+\subsection{性能基准测试}
+
+\subsubsection{Paillier PHE 性能}
+
+对 512/1024/2048-bit 三种密钥规模各重复 50 次取均值，结果如表~\ref{tab:paillier_bench} 所示。
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lrrrrc}
+\toprule
+密钥规模 & 密钥生成 (ms) & 加密 (ms) & 解密 (ms) & 同态加 (ms) & 密文大小 (bytes) \\
+\midrule
+512-bit  &   2.98 & 0.15 &  0.19 & 0.002 & 307  \\
+1024-bit &  15.94 & 1.15 &  0.99 & 0.003 & 615  \\
+2048-bit & 213.04 & 9.54 & 13.03 & 0.005 & 1233 \\
+\bottomrule
+\end{tabular}
+\caption{Paillier PHE 各操作延迟（50 次取均值）}
+\label{tab:paillier_bench}
+\end{table}
+
+密钥生成时间对密钥长度最为敏感：从 512-bit 到 2048-bit 增加约 71 倍，
+这与大数素性检验和模幂运算的复杂度 $O(k^3)$（$k$ 为比特数）一致。
+同态加法（密文乘法取模）极快（0.002–0.005 ms），
+不构成性能瓶颈；加/解密时间则随密钥增长呈约二次方增长趋势。
+
+\subsubsection{CKKS FHE 性能}
+
+对向量长度 64/256/1024 三种规模各重复 50 次取均值，结果如表~\ref{tab:ckks_bench} 所示。
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lrrrr}
+\toprule
+向量长度 & 加密 (ms) & 解密 (ms) & 向量加 (ms) & Dot Product (ms) \\
+\midrule
+64   & 2.94 & 0.71 & 0.12 &  9.63 \\
+256  & 4.64 & 1.30 & 0.14 & 14.03 \\
+1024 & 4.61 & 1.21 & 0.10 & 18.93 \\
+\bottomrule
+\end{tabular}
+\caption{CKKS FHE 各操作延迟（50 次取均值，\texttt{standard128} 参数）}
+\label{tab:ckks_bench}
+\end{table}
+
+CKKS 的加密时间对向量长度相对不敏感（约 2.9–4.6 ms），
+这是因为 TenSEAL 内部以固定大小的多项式（$N=8192$ 个槽）存储密文，
+短向量会被 batch 填充到同等大小。Dot product 随向量长度线性增长（9.6 ms $\to$ 18.9 ms），
+符合 NTT 加速多项式乘法的 $O(N \log N)$ 预期。
+
+\subsubsection{性能对比图}
+
+图~\ref{fig:benchmark} 综合展示了两种方案在主要操作上的延迟对比。
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\textwidth]{figures/benchmark.pdf}
+\caption{Paillier PHE 与 CKKS FHE 操作延迟对比}
+\label{fig:benchmark}
+\end{figure}
+
+从图~\ref{fig:benchmark} 可以归纳三点主要观察：
+（1）Paillier 密钥生成时间随密钥长度显著增加（512-bit 到 2048-bit 约 71 倍），
+是部署阶段的主要开销；
+（2）CKKS 加密时间相对稳定（约 2.9–4.6 ms），而 dot product 随向量长度从 9.6 ms 线性增长到 18.9 ms；
+（3）Paillier 同态加法极快（约 0.002–0.005 ms），而 CKKS dot product 需要 9–19 ms，
+说明两者分别适用于不同的运算场景：Paillier 适合大量加法聚合，CKKS 适合向量内积类推理任务。
